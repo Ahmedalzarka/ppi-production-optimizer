@@ -6,9 +6,16 @@ A reusable Agent Skill for Egyptian investment-cardboard production planning at 
 
 1. Download the repository using **Code → Download ZIP**.
 2. Extract the archive and import the skill folder (the folder containing `SKILL.md`) into ChatGPT or another compatible Agent Skills environment. Keep `scripts/`, `references/`, `agents/` and `assets/` with it.
-3. Invoke `ppi-production-optimizer` with your customer orders, current roll inventory, and production rules.
+3. Invoke `ppi-production-optimizer` with your customer orders, current roll inventory, and production rules. Specify the market (`local` or `export`) for **each order**.
 
-**مثال:** خطط أوردر 60×65 سم نمرة 27، وأوردر 61×63 سم نمرة 27، وحدد أفضل عروض البكر وترتيب الطبقات والهالك والمستخدم والباقي لكل بكرة.
+**مثال:** خطط أوردر محلي 60×65 سم نمرة 27 بكمية 5 أطنان، وأوردر تصدير 61×63 سم نمرة 27 بكمية 10 أطنان، وحدد أفضل عروض البكر وترتيب الطبقات والهالك والمستخدم والباقي لكل بكرة.
+
+| نوع الأوردر | وزن الطن التجاري | وزن البالتة الاسمي | البالتات لكل طن |
+|---|---:|---:|---:|
+| محلي (`local`) | 900 كجم | 22.5 كجم | 40 |
+| تصدير (`export`) | 1000 كجم | 25 كجم | 40 |
+
+جميع أوزان المخزون والاستهلاك والهالك والباقي تُحسب بالكيلوجرام الفعلي. يمكن التخطيط لأوردرات محلية وتصدير معاً، مع فصل الحسابات والإجماليات حسب السوق.
 
 ## What it does
 
