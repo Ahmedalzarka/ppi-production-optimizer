@@ -1,0 +1,14 @@
+interface:
+  display_name: PPI | تخطيط الإنتاج
+  short_description: تخطيط الطلبات والبكر والهالك وأوامر التشغيل
+  default_prompt: استخدم $ppi-production-optimizer لتخطيط جميع طلبات الكرتون حسب المخزون
+    المتاح وإصدار أوامر تشغيل مختصرة.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
