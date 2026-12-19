@@ -14,6 +14,11 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
 EPS = 1e-6
+PALLETS_PER_TON = 40
+MARKET_TON_KG = {"local": 900, "export": 1000}
+MARKET_LABELS = {"local": "محلي", "export": "تصدير"}
+MARKET_ALIASES = {"محلي": "local", "محلى": "local", "تصدير": "export",
+                  "إنتاج محلي": "local", "انتاج محلي": "local"}
 
 def require(condition, message):
     if not condition:
@@ -143,15 +148,23 @@ def optimize(data):
     for o in orders_in:
         oid = str(o["id"]).strip()
         require(oid and oid not in orders,"Duplicate/blank order ID")
+        market_raw = str(o.get("market", "")).strip().lower()
+        market = MARKET_ALIASES.get(market_raw, market_raw)
+        require(market in MARKET_TON_KG,
+                f"{oid}: specify market as local (محلي) or export (تصدير)")
+        ton_kg = MARKET_TON_KG[market]
+        nominal_pallet_kg = D(ton_kg)/PALLETS_PER_TON
+        nominal_pallet_g = nominal_pallet_kg*1000
         w = number(o["width_cm"],"order width",0.000001)
         l = number(o["length_cm"],"order length",0.000001)
         grade = number(o["grade"],"grade",1,True)
         a = float(D(w)*D(l)/10000)
         n = int(D(grade)*7000/(D(w)*D(l)))
         require(n>0,f"{oid}: sheets per pallet is zero")
-        commercial = int(D(25000)*10000/(D(n)*D(w)*D(l)))
-        grade_gsm = float(D(25000)/(D(grade)*D("0.7")))
-        target = commercial if gb=="commercial" else int(D(25000)/(D(grade)*D("0.7")))
+        commercial = int(nominal_pallet_g*10000/(D(n)*D(w)*D(l)))
+        grade_gsm_exact = nominal_pallet_g/(D(grade)*D("0.7"))
+        grade_gsm = float(grade_gsm_exact)
+        target = commercial if gb=="commercial" else int(grade_gsm_exact)
         ob = number(o.get("tolerance_below_pct",below),"order below tolerance")
         oa = number(o.get("tolerance_above_pct",above),"order above tolerance")
         require(ob<100,"Below tolerance must be <100%")
@@ -161,9 +174,11 @@ def optimize(data):
         else:
             tons = number(o["tons"],"tons",0.000001)
             if basis=="nominal":
-                qty=number(D(tons)*40,"nominal pallets",1,True); unit="pallets"
+                qty=number(D(tons)*PALLETS_PER_TON,"nominal pallets",1,True); unit="pallets"
             else:
-                qty=tons*1000; unit="kg"
+                qty=float(D(tons)*ton_kg); unit="kg"
+        requested_nominal_kg = float(D(qty)*nominal_pallet_kg) if unit=="pallets" else qty
+        requested_market_tons = qty/PALLETS_PER_TON if unit=="pallets" else qty/ton_kg
         priority=number(o.get("priority",1),"priority",0,True)
         allowed=o.get("allowed_types")
         first=o.get("first_types")
@@ -173,7 +188,11 @@ def optimize(data):
         require(isinstance(ro,bool),"order rotation_allowed boolean")
         orientations=[(w,l)]+([(l,w)] if rotation and ro and w!=l else [])
         order={"id":oid,"dimensions_cm":[w,l],"grade":grade,"area_m2":a,
-               "sheets_per_pallet":n,"commercial_sheet_target_g":25000/n,
+               "market":market,"market_label":MARKET_LABELS[market],
+               "market_ton_kg":ton_kg,"nominal_pallet_kg":float(nominal_pallet_kg),
+               "pallets_per_ton":PALLETS_PER_TON,"requested_reference_kg":requested_nominal_kg,
+               "requested_market_tons":requested_market_tons,
+               "sheets_per_pallet":n,"commercial_sheet_target_g":float(nominal_pallet_g/D(n)),
                "commercial_gsm":commercial,"underlying_grade_gsm":grade_gsm,
                "target_gsm":target,"target_gsm_min":target*(1-ob/100),"target_gsm_max":target*(1+oa/100),
                "priority":priority,"requested":qty,"quantity_unit":unit,"candidates":[]}
@@ -279,6 +298,7 @@ def optimize(data):
     objectives=[(n,{i:v for i,v in e.items() if abs(v)>1e-12}) for n,e in objectives]
     sol, stages, optimal=model.solve(objectives,time_limit)
     batches=[]; ledger=[]; balances={rid:r["kg"] for rid,r in rolls.items()}; delivered=defaultdict(float)
+    delivered_kg=defaultdict(float); delivered_pallets=defaultdict(int)
     def use(rid, kg, layer, bid, c, run_start=None, run_end=None):
         if kg<=1e-8: return
         before=balances[rid]; after=before-kg
@@ -322,18 +342,27 @@ def optimize(data):
         extra=y*c["lanes"]-p*o["sheets_per_pallet"]
         extra_kg=extra*o["area_m2"]*c["gsm"]/1000
         require(abs(paper_used+applied_glue-paper_trim-glue_trim-(applied_glue-retained_glue)-finished-extra_kg)<1e-3,"Batch mass balance failure")
-        batches.append({"id":bid,"order":c["order"],"roll_width_cm":c["width"],"cross_cm":c["cross"],
+        batches.append({"id":bid,"order":c["order"],"market":o["market"],"market_label":o["market_label"],
+                        "market_ton_kg":o["market_ton_kg"],"nominal_pallet_kg":o["nominal_pallet_kg"],
+                        "roll_width_cm":c["width"],"cross_cm":c["cross"],
                         "machine_direction_cm":c["along"],"lanes":c["lanes"],"cuts":y,"run_m":run,
                         "pallets":p,"sheets_per_pallet":o["sheets_per_pallet"],"extra_sheets":extra,"extra_kg":extra_kg,
                         "target_gsm":o["target_gsm"],"actual_gsm":c["gsm"],"gsm_difference":c["gsm"]-o["target_gsm"],
                         "sheet_g":c["gsm"]*o["area_m2"],"pallet_kg":c["pallet_kg"],"delivered_kg":finished,
+                        "nominal_market_tons":p/PALLETS_PER_TON,"delivered_market_tons":finished/o["market_ton_kg"],
                         "paper_layers":layer_detail,"glue_total_gsm":c["glue"],
                         "glue_per_interface_gsm":c["glue"]/(len(c["seq"])-1) if len(c["seq"])>1 else 0,
                         "paper_used_kg":paper_used,"paper_trim_kg":paper_trim,"glue_used_kg":applied_glue,
                         "glue_trim_kg":glue_trim,"nonretained_glue_kg":applied_glue-retained_glue,
                         "total_trim_kg":paper_trim+glue_trim,"trim_pct":100*(1-good/gross)})
         delivered[c["order"]]+=p if o["quantity_unit"]=="pallets" else finished
+        delivered_kg[c["order"]]+=finished
+        delivered_pallets[c["order"]]+=p
     for oid,o in orders.items():
+        o["planned_pallets"]=delivered_pallets[oid]
+        o["delivered_kg"]=delivered_kg[oid]
+        o["nominal_market_tons"]=delivered_pallets[oid]/PALLETS_PER_TON
+        o["delivered_market_tons"]=delivered_kg[oid]/o["market_ton_kg"]
         o["planned"]=delivered[oid]; o["shortage"]=max(0,o["requested"]-o["planned"])
         o["overdelivery"]=max(0,o["planned"]-o["requested"])
         o["candidate_count"]=len(o.pop("candidates")); o.pop("unmet_var")
@@ -365,6 +394,23 @@ def optimize(data):
     totals={k:sum(b[k] for b in batches) for k in ("pallets","delivered_kg","extra_sheets","extra_kg","paper_used_kg","paper_trim_kg","glue_used_kg","glue_trim_kg","nonretained_glue_kg","total_trim_kg")}
     totals["glue_remaining_kg"]=None if glue_stock is None else max(0,glue_stock-glue_used)
     totals["paper_remaining_kg"]=sum(balances.values())
+    # Never sum local and export commercial tons as though their physical mass matched.
+    totals["by_market"]={}
+    for market, ton_kg in MARKET_TON_KG.items():
+        market_orders=[o for o in orders.values() if o["market"]==market]
+        if not market_orders:
+            continue
+        market_batches=[b for b in batches if b["market"]==market]
+        totals["by_market"][market]={
+            "market_label":MARKET_LABELS[market],"market_ton_kg":ton_kg,
+            "nominal_pallet_kg":ton_kg/PALLETS_PER_TON,
+            "requested_market_tons":sum(o["requested_market_tons"] for o in market_orders),
+            "requested_reference_kg":sum(o["requested_reference_kg"] for o in market_orders),
+            "pallets":sum(b["pallets"] for b in market_batches),
+            "nominal_market_tons":sum(b["nominal_market_tons"] for b in market_batches),
+            "delivered_market_tons":sum(b["delivered_market_tons"] for b in market_batches),
+            "delivered_kg":sum(b["delivered_kg"] for b in market_batches),
+            "total_trim_kg":sum(b["total_trim_kg"] for b in market_batches)}
     return {"status":"proposed","proven_optimal_for_model":optimal,"solver_stages":stages,
             "rules":rules,"warnings":warnings,"orders":list(orders.values()),"batches":batches,
             "roll_ledger":ledger,"stock":stock,"totals":totals}
